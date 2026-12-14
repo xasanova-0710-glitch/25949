@@ -1,102 +1,111 @@
-#include <stdio.h>        // printf, fprintf
-#include <stdlib.h>       // exit
-#include <sys/stat.h>     // lstat, struct stat, макросы прав
-#include <unistd.h>       // стандартные вызовы
-#include <pwd.h>          // getpwuid
-#include <grp.h>          // getgrgid
-#include <time.h>         // localtime, strftime, time
-#include <string.h>       // strncpy
-#include <libgen.h>       // basename
 
-void format_permissions(mode_t mode, char *buf)
-{
-    switch (mode & S_IFMT)
-    {
-        case S_IFDIR:  buf[0] = 'd'; break;
-        case S_IFREG:  buf[0] = '-'; break;
-        case S_IFLNK:  buf[0] = 'l'; break;
-        case S_IFCHR:  buf[0] = 'c'; break;
-        case S_IFBLK:  buf[0] = 'b'; break;
-        case S_IFIFO:  buf[0] = 'p'; break;
-        case S_IFSOCK: buf[0] = 's'; break;
-        default:       buf[0] = '?'; break;
-    }
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <pwd.h>
+#include <grp.h>
+#include <time.h>
+#include <string.h>
+#include <libgen.h>
 
-    buf[1] = (mode & S_IRUSR) ? 'r' : '-';
-    buf[2] = (mode & S_IWUSR) ? 'w' : '-';
-    buf[3] = (mode & S_IXUSR) ? 'x' : '-';
+void get_permissions(mode_t mode, char *permissions) {
+    if (S_ISDIR(mode))
+        permissions[0] = 'd';
+    else if (S_ISREG(mode))
+        permissions[0] = '-';
+    else
+        permissions[0] = '?';
 
-    buf[4] = (mode & S_IRGRP) ? 'r' : '-';
-    buf[5] = (mode & S_IWGRP) ? 'w' : '-';
-    buf[6] = (mode & S_IXGRP) ? 'x' : '-';
+    permissions[1] = (mode & S_IRUSR) ? 'r' : '-';
+    permissions[2] = (mode & S_IWUSR) ? 'w' : '-';
+    permissions[3] = (mode & S_IXUSR) ? 'x' : '-';
 
-    buf[7] = (mode & S_IROTH) ? 'r' : '-';
-    buf[8] = (mode & S_IWOTH) ? 'w' : '-';
-    buf[9] = (mode & S_IXOTH) ? 'x' : '-';
+    permissions[4] = (mode & S_IRGRP) ? 'r' : '-';
+    permissions[5] = (mode & S_IWGRP) ? 'w' : '-';
+    permissions[6] = (mode & S_IXGRP) ? 'x' : '-';
 
-    buf[10] = '\0';
+    permissions[7] = (mode & S_IROTH) ? 'r' : '-';
+    permissions[8] = (mode & S_IWOTH) ? 'w' : '-';
+    permissions[9] = (mode & S_IXOTH) ? 'x' : '-';
+
+    permissions[10] = '\0';
 }
 
-void format_date(time_t mtime, char *buf, size_t bufsize)
-{
+void print_file(const char *path) {
+    struct stat st;
+
+    if (lstat(path, &st) == -1) {
+        perror(path);
+        return;
+    }
+
+    char permissions[11];
+    get_permissions(st.st_mode, permissions);
+
+    struct passwd *owner = getpwuid(st.st_uid);
+    struct group *group = getgrgid(st.st_gid);
+
+    const char *owner_name = owner ? owner->pw_name : "?";
+    const char *group_name = group ? group->gr_name : "?";
+
+    char date[32];
     time_t now = time(NULL);
-    struct tm *tm_info = localtime(&mtime);
+    struct tm *file_time = localtime(&st.st_mtime);
 
-    
-    if (now - mtime > 15552000L)
-    {
-        strftime(buf, bufsize, "%b %e  %Y", tm_info);
-    } else
-    {
-        strftime(buf, bufsize, "%b %e %H:%M", tm_info);
+    if (file_time == NULL) {
+        strcpy(date, "?");
+    } else {
+        double age = difftime(now, st.st_mtime);
+
+        if (age > 180 * 24 * 60 * 60)
+            strftime(date, sizeof(date), "%b %e %Y", file_time);
+        else
+            strftime(date, sizeof(date), "%b %e %H:%M", file_time);
     }
+
+    char *path_copy = strdup(path);
+
+    if (path_copy == NULL) {
+        perror("strdup");
+        return;
+    }
+
+    char *filename = basename(path_copy);
+
+    if (S_ISREG(st.st_mode)) {
+        printf("%-10s %3lu %-8s %-8s %8lld %-12s %s\n",
+               permissions,
+               (unsigned long)st.st_nlink,
+               owner_name,
+               group_name,
+               (long long)st.st_size,
+               date,
+               filename);
+    } else {
+        printf("%-10s %3lu %-8s %-8s %8s %-12s %s\n",
+               permissions,
+               (unsigned long)st.st_nlink,
+               owner_name,
+               group_name,
+               "",
+               date,
+               filename);
+    }
+
+    free(path_copy);
 }
 
-
-int main(int argc, char* argv[])
-{
-    if (argc < 2)
-    {
-        fprintf(stderr, "Не получилось с файлом %s\n", argv[0]);
+int main(int argc, char *argv[]) {
+    if (argc < 2) {
+        fprintf(stderr, "Usage: %s file...\n", argv[0]);
         return 1;
     }
 
-    for (int i = 1; i < argc; i++)
-    {
-        struct stat st;
-        if (lstat(argv[i], &st) == -1)
-        {
-            perror("argv[i]");
-            continue;
-        }
-        char perms[11];
-        format_permissions(st.st_mode, perms);
-
-        struct passwd *pw = getpwuid(st.st_uid);
-        const char *owner = pw ? pw->pw_name : "?";
-
-        struct group *gr = getgrgid(st.st_gid);
-        const char *group = gr ? gr->gr_name : "?";
-
-        char size_str[32];
-        if (S_ISREG(st.st_mode))
-        {
-            snprintf(size_str, sizeof(size_str), "%lld", (long long)st.st_size);
-        } else {
-            size_str[0] = '\0'; 
-        }
-
-        char date_str[64];
-        format_date(st.st_mtime, date_str, sizeof(date_str));
-
-        char path_copy[4096];
-        strncpy(path_copy, argv[i], sizeof(path_copy) - 1);
-        path_copy[sizeof(path_copy) - 1] = '\0';
-        char *name = basename(path_copy);
-
-        printf("%s %3ld %-8s %-8s %10s %s %s\n",
-               perms,
-               (long)st.st_nlink, owner, group, size_str, date_str, name);
+    for (int i = 1; i < argc; i++) {
+        print_file(argv[i]);
     }
+
     return 0;
 }
+
