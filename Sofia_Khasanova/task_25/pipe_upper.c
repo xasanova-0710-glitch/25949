@@ -5,94 +5,97 @@
 #include <ctype.h>
 #include <sys/wait.h>
 
-#define BUF_SIZE 4096
-
-int main(void)
-{
+int main() {
     int pipefd[2];
-    pid_t pid;
 
-    if (pipe(pipefd) == -1)
-    {
+    if (pipe(pipefd) == -1) {
         perror("pipe");
         return EXIT_FAILURE;
     }
 
-    pid = fork();
-    if (pid == -1)
-    {
+    pid_t pid = fork();
+
+    if (pid == -1) {
         perror("fork");
+        close(pipefd[0]);
+        close(pipefd[1]);
         return EXIT_FAILURE;
     }
 
-    if (pid == 0)
-    {
+    if (pid == 0) {
         close(pipefd[1]);
 
         printf("[CHILD] Запущен. Ожидаю данные от родителя...\n");
         fflush(stdout);
 
-        char buffer[BUF_SIZE];
-        ssize_t n;
+        char buffer[256];
+        ssize_t bytes_read;
 
-        while ((n = read(pipefd[0], buffer, sizeof(buffer))) > 0)
-        {
-            for (ssize_t i = 0; i < n; i++)
-            {
+        while ((bytes_read = read(pipefd[0], buffer, sizeof(buffer))) > 0) {
+            for (ssize_t i = 0; i < bytes_read; i++) {
                 buffer[i] = (char)toupper((unsigned char)buffer[i]);
             }
 
-            if (write(STDOUT_FILENO, buffer, (size_t)n) == -1)
-            {
-                perror("write stdout");
-                break;
-            }
+            printf("[CHILD] Получено и преобразовано: ");
+            write(STDOUT_FILENO, buffer, bytes_read);
+            fflush(stdout);
         }
 
-        if (n == -1)
-        {
+        if (bytes_read == -1) {
             perror("read");
         }
 
         close(pipefd[0]);
+
         exit(EXIT_SUCCESS);
-    }
+    } else {
+        close(pipefd[0]);
 
-    close(pipefd[0]);
-
-    printf("[PARENT] Связь через канал установлена!\n");
-    printf("[PARENT] Введите текст (пустая строка или Ctrl+D — выход):\n");
-    fflush(stdout);
-
-    char line[BUF_SIZE];
-    while (1)
-    {
-        printf("> ");
+        printf("[PARENT] Связь через канал установлена!\n");
+        printf("[PARENT] Введите текст (пустая строка или Ctrl+D — выход):\n\n");
         fflush(stdout);
 
-        if (fgets(line, sizeof(line), stdin) == NULL)
-        {
-            printf("\n[PARENT] EOF — завершаю ввод.\n");
-            break;
+        char buffer[256];
+
+        while (1) {
+            printf("> ");
+            fflush(stdout);
+
+            if (fgets(buffer, sizeof(buffer), stdin) == NULL) {
+                break;
+            }
+
+            if (buffer[0] == '\n') {
+                printf("[PARENT] Пустая строка — завершаю ввод.\n");
+                break;
+            }
+
+            size_t len = strlen(buffer);
+            size_t written = 0;
+
+            while (written < len) {
+                ssize_t result = write(pipefd[1], buffer + written, len - written);
+
+                if (result == -1) {
+                    perror("write");
+                    break;
+                }
+
+                written += result;
+            }
+
+            if (written < len) {
+                break;
+            }
         }
 
-        if (line[0] == '\n')
-        {
-            break;
-        }
+        close(pipefd[1]);
 
-        size_t len = strlen(line);
-        if (write(pipefd[1], line, len) != (ssize_t)len)
-        {
-            perror("write pipe");
-            break;
-        }
+        wait(NULL);
+
+        printf("[PARENT] Потомок завершился. Родитель тоже завершает работу.\n");
     }
-
-    close(pipefd[1]);
-
-    wait(NULL);
-    printf("[PARENT] Потомок завершился. Родитель тоже завершает работу.\n");
 
     return EXIT_SUCCESS;
 }
+
